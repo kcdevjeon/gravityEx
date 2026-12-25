@@ -1,3 +1,22 @@
+import { KeplerSolver } from '../physics/KeplerSolver.js';
+
+const PLANETARY_DISTANCES = [
+  { name: '지구-달 거리', meters: 3.844e8 },
+  { name: '태양-수성 거리', meters: 5.791e10 },
+  { name: '태양-금성 거리', meters: 1.082e11 },
+  { name: '태양-지구 거리', meters: 1.496e11 },
+  { name: '태양-화성 거리', meters: 2.279e11 },
+  { name: '태양-목성 거리', meters: 7.785e11 },
+  { name: '태양-토성 거리', meters: 1.434e12 },
+  { name: '태양-천왕성 거리', meters: 2.871e12 },
+  { name: '태양-해왕성 거리', meters: 4.495e12 }
+];
+
+const G_EARTH_SURFACE = 9.80665; // m/s^2 (지구 표면 중력 1g)
+const FORCE_EARTH_1KG = 9.80665; // N
+const FORCE_EARTH_MOON = 1.982e20; // N
+const FORCE_SUN_EARTH = 3.542e22; // N
+
 export class CanvasRenderer {
   constructor(canvas, camera) {
     this.canvas = canvas;
@@ -16,26 +35,23 @@ export class CanvasRenderer {
 
   clear() {
     const ctx = this.ctx;
-    // DPR 고해상도 버퍼 스케일 설정
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
     const width = this.camera.getViewportWidth();
     const height = this.camera.getViewportHeight();
 
-    // 심우주 칠흑 배경
-    ctx.fillStyle = '#060814';
+    ctx.fillStyle = '#0b0d12';
     ctx.fillRect(0, 0, width, height);
   }
 
-  // 공간의 거리감을 주는 미세 그리드 렌더링
+  // 미세 좌표 그리드
   drawGrid() {
     if (!this.showGrid) return;
     const ctx = this.ctx;
     const width = this.camera.getViewportWidth();
     const height = this.camera.getViewportHeight();
 
-    // 현재 줌에 맞는 적절한 그리드 간격 (100px 정도에 해당하는 1-2-5 거듭제곱 단위)
-    const targetMeters = this.camera.metersPerPixel * 120;
+    const targetMeters = this.camera.metersPerPixel * 110;
     const exponent = Math.floor(Math.log10(targetMeters));
     const base = Math.pow(10, exponent);
 
@@ -47,94 +63,143 @@ export class CanvasRenderer {
     }
 
     const gridStepPx = gridStepMeters / this.camera.metersPerPixel;
-    if (gridStepPx < 20) return;
+    if (!Number.isFinite(gridStepPx) || gridStepPx < 22) return;
 
-    // 원점의 스크린 좌표
     const origin = this.camera.worldToScreen(0, 0);
 
     ctx.save();
     ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.035)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.032)';
 
-    // 세로선
-    const startX = (origin.x % gridStepPx + gridStepPx) % gridStepPx;
+    const startX = ((origin.x % gridStepPx) + gridStepPx) % gridStepPx;
     for (let x = startX; x < width; x += gridStepPx) {
+      const px = Math.round(x) + 0.5;
       ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, height);
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, height);
       ctx.stroke();
     }
 
-    // 가로선
-    const startY = (origin.y % gridStepPx + gridStepPx) % gridStepPx;
+    const startY = ((origin.y % gridStepPx) + gridStepPx) % gridStepPx;
     for (let y = startY; y < height; y += gridStepPx) {
+      const py = Math.round(y) + 0.5;
       ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(width, y);
+      ctx.moveTo(0, py);
+      ctx.lineTo(width, py);
       ctx.stroke();
     }
 
-    // 원점 축 (은은한 십자선)
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    // 원점 십자선
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.075)';
     ctx.beginPath();
-    ctx.moveTo(origin.x, 0);
-    ctx.lineTo(origin.x, height);
-    ctx.moveTo(0, origin.y);
-    ctx.lineTo(width, origin.y);
+    ctx.moveTo(Math.round(origin.x) + 0.5, 0);
+    ctx.lineTo(Math.round(origin.x) + 0.5, height);
+    ctx.moveTo(0, Math.round(origin.y) + 0.5);
+    ctx.lineTo(width, Math.round(origin.y) + 0.5);
     ctx.stroke();
 
     ctx.restore();
   }
 
-  // 궤적 (Trails) 렌더링 (초고속 배속 시 매끄러운 케플러 궤도 곡선 자동 렌더링)
+  // 2체 해석적 케플러 타원 궤도 렌더링
+  drawAnalyticalEllipse(el, body, scale, sign) {
+    if (scale <= 0) return;
+    const ctx = this.ctx;
+    const { a, e, Px, Py, Qx, Qy, focusX, focusY } = el;
+
+    const aBody = a * scale;
+    const bBody = aBody * Math.sqrt(Math.max(0, 1 - e * e));
+
+    if (aBody / this.camera.metersPerPixel < 3) return;
+
+    const segments = 96;
+    ctx.save();
+    ctx.strokeStyle = this.hexToRgba(body.color, 0.36);
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+
+    for (let i = 0; i <= segments; i++) {
+      const E = (i / segments) * Math.PI * 2;
+      const cosE = Math.cos(E);
+      const sinE = Math.sin(E);
+
+      const relX = aBody * (cosE - e) * Px + bBody * sinE * Qx;
+      const relY = aBody * (cosE - e) * Py + bBody * sinE * Qy;
+
+      const wx = focusX + sign * relX;
+      const wy = focusY + sign * relY;
+      const sp = this.camera.worldToScreen(wx, wy);
+
+      if (i === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    }
+
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 다체 항성계(태양계 등)의 기준 공전 궤도선 (t=0 정지 상태에서도 전체 구조 파악 가능)
+  drawCentralSystemReferenceOrbits(bodies) {
+    const dominant = bodies.reduce((best, b) => (b.mass > best.mass ? b : best), bodies[0]);
+    const restMass = bodies.reduce((sum, b) => (b.id === dominant.id ? sum : sum + b.mass), 0);
+    if (dominant.mass <= restMass * 10) return;
+
+    const ctx = this.ctx;
+    const center = this.camera.worldToScreen(dominant.position.x, dominant.position.y);
+
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 5]);
+
+    for (const b of bodies) {
+      if (b.id === dominant.id) continue;
+      const rMeters = dominant.position.distanceTo(b.position);
+      const rPx = rMeters / this.camera.metersPerPixel;
+      if (rPx < 4) continue;
+
+      ctx.strokeStyle = this.hexToRgba(b.color, 0.24);
+      ctx.beginPath();
+      ctx.arc(center.x, center.y, rPx, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // 궤도 및 궤적 (Trails) 렌더링
   drawTrails(bodies, engine = null) {
     if (!this.showTrails) return;
     const ctx = this.ctx;
 
-    // 2체 구속 궤도이고 초고속 배속인 경우: 다각형 깨짐을 방지하고 완벽한 원/타원 곡선 렌더링
-    if (engine && bodies.length === 2 && engine.timeScale >= 86400 * 5) {
-      const b1 = bodies[0];
-      const b2 = bodies[1];
-      const totalMass = b1.mass + b2.mass;
+    let suppressSparseTrail = false;
 
-      // 상대 거리 및 질량 중심
-      const dist = b1.position.distanceTo(b2.position);
-      const com = engine.getCenterOfMass();
-      const sCom = this.camera.worldToScreen(com.x, com.y);
+    if (engine && bodies.length === 2) {
+      const el = KeplerSolver.getOrbitElements(bodies[0], bodies[1], engine.G);
+      if (el) {
+        const showGuideOrbit = engine.isKeplerFastMode || (engine.isPaused && engine.simulatedTime === 0);
+        if (showGuideOrbit) {
+          this.drawAnalyticalEllipse(el, bodies[0], el.scale1, -1);
+          this.drawAnalyticalEllipse(el, bodies[1], el.scale2, 1);
+        }
 
-      // 질량 중심 기준 각 천체의 궤도 반경
-      const r1Px = ((b2.mass / totalMass) * dist) / this.camera.metersPerPixel;
-      const r2Px = ((b1.mass / totalMass) * dist) / this.camera.metersPerPixel;
-
-      ctx.save();
-      // 천체 1의 매끄러운 공전 궤도선
-      if (r1Px > 2) {
-        ctx.strokeStyle = this.hexToRgba(b1.color, 0.4);
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([3, 4]);
-        ctx.beginPath();
-        ctx.arc(sCom.x, sCom.y, r1Px, 0, Math.PI * 2);
-        ctx.stroke();
+        const estimatedFrameDt = (1 / 60) * engine.timeScale;
+        if (engine.isKeplerFastMode && estimatedFrameDt >= el.period * 0.05) {
+          suppressSparseTrail = true;
+        }
       }
-
-      // 천체 2의 매끄러운 공전 궤도선
-      if (r2Px > 2) {
-        ctx.strokeStyle = this.hexToRgba(b2.color, 0.55);
-        ctx.lineWidth = 1.8;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.arc(sCom.x, sCom.y, r2Px, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.restore();
+    } else if (engine && bodies.length > 2 && engine.isPaused && engine.simulatedTime === 0) {
+      this.drawCentralSystemReferenceOrbits(bodies);
     }
 
-    // 통상 궤적 포인트 렌더링
+    if (suppressSparseTrail) return;
+
     for (const body of bodies) {
       if (body.trail.length < 2) continue;
 
       ctx.save();
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.5;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
@@ -143,7 +208,7 @@ export class CanvasRenderer {
         const p1 = this.camera.worldToScreen(body.trail[i - 1].x, body.trail[i - 1].y);
         const p2 = this.camera.worldToScreen(body.trail[i].x, body.trail[i].y);
 
-        const alpha = (i / trailLen) * 0.75;
+        const alpha = (i / trailLen) * 0.58;
         ctx.strokeStyle = this.hexToRgba(body.color, alpha);
 
         ctx.beginPath();
@@ -156,10 +221,47 @@ export class CanvasRenderer {
     }
   }
 
-  // 천체 간 상호 인력선 및 중력 벡터 화살표
+  // 만유인력 연결선 및 힘 벡터 화살표
   drawGravityInteractions(bodies) {
     if (!this.showGravityVectors || bodies.length < 2) return;
     const ctx = this.ctx;
+
+    // 5개 이상 다체(예: 태양계)는 순 중력 벡터 + 주 중심체 연결선으로 깔끔하게 표시
+    if (bodies.length > 4) {
+      const dominant = bodies.reduce((best, b) => (b.mass > best.mass ? b : best), bodies[0]);
+      const sDom = this.camera.worldToScreen(dominant.position.x, dominant.position.y);
+
+      for (const b of bodies) {
+        if (b.fixed) continue;
+        const s = this.camera.worldToScreen(b.position.x, b.position.y);
+
+        if (b.id !== dominant.id) {
+          const distPx = Math.hypot(sDom.x - s.x, sDom.y - s.y);
+          if (distPx > 20) {
+            ctx.save();
+            ctx.setLineDash([2, 6]);
+            ctx.strokeStyle = 'rgba(229, 169, 60, 0.14)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(s.x, s.y);
+            ctx.lineTo(sDom.x, sDom.y);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        const accMag = b.acceleration.magnitude();
+        if (accMag > 0) {
+          const distPx = Math.hypot(sDom.x - s.x, sDom.y - s.y);
+          if (b.id !== dominant.id && distPx < 16) continue;
+          const arrowLen = Math.min(distPx * 0.35, 32);
+          const ux = b.acceleration.x / accMag;
+          const uy = b.acceleration.y / accMag;
+          this.drawArrow(s.x, s.y, s.x + ux * arrowLen, s.y + uy * arrowLen, '#e5a93c', 1.4);
+        }
+      }
+      return;
+    }
 
     const n = bodies.length;
     for (let i = 0; i < n; i++) {
@@ -170,55 +272,53 @@ export class CanvasRenderer {
         const b2 = bodies[j];
         const s2 = this.camera.worldToScreen(b2.position.x, b2.position.y);
 
-        // 상호 인력 연결선 (점선)
         ctx.save();
-        ctx.setLineDash([4, 6]);
-        ctx.strokeStyle = 'rgba(255, 215, 0, 0.25)';
-        ctx.lineWidth = 1.5;
+        ctx.setLineDash([3, 5]);
+        ctx.strokeStyle = 'rgba(229, 169, 60, 0.22)';
+        ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(s1.x, s1.y);
         ctx.lineTo(s2.x, s2.y);
         ctx.stroke();
         ctx.restore();
 
-        // 중력 벡터 화살표 (두 물체가 서로를 당기는 방향)
         const dx = s2.x - s1.x;
         const dy = s2.y - s1.y;
         const d = Math.hypot(dx, dy);
-        if (d > 20) {
-          const arrowLen = Math.min(d * 0.35, 45);
+        if (d > 24) {
+          const arrowLen = Math.min(d * 0.32, 42);
           const ux = dx / d;
           const uy = dy / d;
 
-          // b1에서 b2를 향하는 화살표
-          this.drawArrow(s1.x, s1.y, s1.x + ux * arrowLen, s1.y + uy * arrowLen, '#ffd700');
-          // b2에서 b1을 향하는 화살표
-          this.drawArrow(s2.x, s2.y, s2.x - ux * arrowLen, s2.y - uy * arrowLen, '#ffd700');
+          if (!b1.fixed) {
+            this.drawArrow(s1.x, s1.y, s1.x + ux * arrowLen, s1.y + uy * arrowLen, '#e5a93c', 1.6);
+          }
+          if (!b2.fixed) {
+            this.drawArrow(s2.x, s2.y, s2.x - ux * arrowLen, s2.y - uy * arrowLen, '#e5a93c', 1.6);
+          }
         }
       }
     }
   }
 
-  // 속도 벡터 (Velocity Vector)
+  // 운동 벡터 (속도 벡터)
   drawVelocityVectors(bodies) {
     if (!this.showVelocityVectors) return;
-    const ctx = this.ctx;
 
     for (const body of bodies) {
       const speed = body.velocity.magnitude();
-      if (speed <= 0) continue;
+      if (speed <= 1e-9) continue;
 
       const s = this.camera.worldToScreen(body.position.x, body.position.y);
-      // 속도 방향 및 시각적 크기 (화면 픽셀 25~80px 정도)
-      const arrowLen = Math.max(20, Math.min(80, Math.log10(speed + 1) * 15));
+      const arrowLen = Math.max(22, Math.min(76, 16 + Math.log10(speed + 1) * 13));
       const ux = body.velocity.x / speed;
       const uy = body.velocity.y / speed;
 
-      this.drawArrow(s.x, s.y, s.x + ux * arrowLen, s.y + uy * arrowLen, '#00ffcc', 2);
+      this.drawArrow(s.x, s.y, s.x + ux * arrowLen, s.y + uy * arrowLen, '#38b89a', 1.6);
     }
   }
 
-  // 질량 중심 (Center of Mass) 십자 마크
+  // 무게중심 (Center of Mass)
   drawCenterOfMass(engine) {
     if (!this.showCenterOfMass || engine.bodies.length < 2) return;
     const com = engine.getCenterOfMass();
@@ -226,12 +326,11 @@ export class CanvasRenderer {
     const ctx = this.ctx;
 
     ctx.save();
-    ctx.strokeStyle = '#ff3366';
-    ctx.fillStyle = '#ff3366';
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#e06377';
+    ctx.fillStyle = '#e06377';
+    ctx.lineWidth = 1.25;
 
-    // + 마크
-    const size = 9;
+    const size = 7;
     ctx.beginPath();
     ctx.moveTo(s.x - size, s.y);
     ctx.lineTo(s.x + size, s.y);
@@ -239,209 +338,224 @@ export class CanvasRenderer {
     ctx.lineTo(s.x, s.y + size);
     ctx.stroke();
 
-    // 외부 원
     ctx.beginPath();
-    ctx.arc(s.x, s.y, size * 0.7, 0, Math.PI * 2);
+    ctx.arc(s.x, s.y, 4.5, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.font = '11px sans-serif';
-    ctx.fillText('질량 중심 (COM)', s.x + 12, s.y - 6);
+    ctx.font = '500 10px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('COM', s.x + 10, s.y - 5);
     ctx.restore();
   }
 
-  // 천체 본체 및 발광(Glow) 렌더링
+  // 천체 본체 렌더링 (겹치는 라벨 자동 정리 포함)
   drawBodies(bodies, selectedBodyId = null) {
     const ctx = this.ctx;
+    const vpW = this.camera.getViewportWidth();
+    const vpH = this.camera.getViewportHeight();
+
+    const labelCandidates = [];
 
     for (const body of bodies) {
       const s = this.camera.worldToScreen(body.position.x, body.position.y);
-
-      // 화면에 보이지 않으면 스킵
-      const vpW = this.camera.getViewportWidth();
-      const vpH = this.camera.getViewportHeight();
-      if (s.x < -100 || s.x > vpW + 100 || s.y < -100 || s.y > vpH + 100) {
+      if (s.x < -120 || s.x > vpW + 120 || s.y < -120 || s.y > vpH + 120) {
         continue;
       }
 
-      // 화면상의 픽셀 반지름 계산 (최소 6px ~ 최대 120px)
       const truePxRadius = body.radius / this.camera.metersPerPixel;
-      const displayRadius = Math.max(6, Math.min(120, truePxRadius));
+      const minRadius = bodies.length > 4 ? 4 : 5.5;
+      const displayRadius = Math.max(minRadius, Math.min(88, truePxRadius));
 
       ctx.save();
 
-      // 외부 발광 (Glow)
+      // 미세 외곽 헤일로
       const glowGrad = ctx.createRadialGradient(
-        s.x, s.y, displayRadius * 0.4,
-        s.x, s.y, displayRadius * 2.6
+        s.x, s.y, displayRadius * 0.6,
+        s.x, s.y, displayRadius * 2.0
       );
-      glowGrad.addColorStop(0, this.hexToRgba(body.color, 0.45));
-      glowGrad.addColorStop(0.5, this.hexToRgba(body.color, 0.15));
+      glowGrad.addColorStop(0, this.hexToRgba(body.color, 0.24));
       glowGrad.addColorStop(1, 'rgba(0,0,0,0)');
 
       ctx.fillStyle = glowGrad;
       ctx.beginPath();
-      ctx.arc(s.x, s.y, displayRadius * 2.6, 0, Math.PI * 2);
+      ctx.arc(s.x, s.y, displayRadius * 2.0, 0, Math.PI * 2);
       ctx.fill();
 
-      // 본체 구체 (그라데이션 효과)
-      const bodyGrad = ctx.createRadialGradient(
-        s.x - displayRadius * 0.3, s.y - displayRadius * 0.3, displayRadius * 0.1,
-        s.x, s.y, displayRadius
-      );
-      bodyGrad.addColorStop(0, '#ffffff');
-      bodyGrad.addColorStop(0.3, body.color);
-      bodyGrad.addColorStop(1, this.hexToRgba(body.color, 0.85));
-
-      ctx.fillStyle = bodyGrad;
+      // 본체
+      ctx.fillStyle = body.color;
       ctx.beginPath();
       ctx.arc(s.x, s.y, displayRadius, 0, Math.PI * 2);
       ctx.fill();
 
-      // 선택된 천체 링 하이라이트
-      if (body.id === selectedBodyId) {
-        ctx.strokeStyle = '#00ffff';
-        ctx.lineWidth = 2.5;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const isSelected = body.id === selectedBodyId;
+      if (isSelected) {
+        ctx.strokeStyle = '#8ab4f8';
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.arc(s.x, s.y, displayRadius + 8, 0, Math.PI * 2);
+        ctx.arc(s.x, s.y, displayRadius + 6, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // 텍스트 라벨 (이름 및 질량)
-      if (this.showLabels) {
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '12px "Pretendard", -apple-system, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.shadowColor = 'rgba(0,0,0,0.8)';
-        ctx.shadowBlur = 4;
-        ctx.fillText(body.name, s.x, s.y + displayRadius + 16);
+      ctx.restore();
 
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
-        ctx.font = '10px monospace';
+      if (this.showLabels) {
+        labelCandidates.push({ body, s, displayRadius, isSelected });
+      }
+    }
+
+    // 선택된 천체 -> 질량이 큰 천체 순으로 라벨을 배치하고, 좁게 뭉친 라벨은 겹치지 않게 생략
+    if (this.showLabels && labelCandidates.length > 0) {
+      labelCandidates.sort((a, b) => {
+        if (a.isSelected !== b.isSelected) return a.isSelected ? -1 : 1;
+        return b.body.mass - a.body.mass;
+      });
+
+      const placedBoxes = [];
+      ctx.save();
+      ctx.textAlign = 'center';
+
+      for (const item of labelCandidates) {
+        const { body, s, displayRadius, isSelected } = item;
+        const labelOffset = displayRadius + (isSelected ? 19 : 14);
+        const yName = s.y + labelOffset;
         const massStr = this.formatMass(body.mass);
-        ctx.fillText(massStr, s.x, s.y + displayRadius + 28);
+
+        ctx.font = '500 11px -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif';
+        const wName = ctx.measureText(body.name).width;
+        ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
+        const wMass = ctx.measureText(massStr).width;
+        const boxW = Math.max(wName, wMass) + 8;
+        const boxH = 26;
+        const box = {
+          left: s.x - boxW / 2,
+          right: s.x + boxW / 2,
+          top: yName - 10,
+          bottom: yName + 16
+        };
+
+        const overlaps = !isSelected && placedBoxes.some(p =>
+          !(box.right < p.left || box.left > p.right || box.bottom < p.top || box.top > p.bottom)
+        );
+        if (overlaps) continue;
+
+        placedBoxes.push(box);
+
+        ctx.font = '500 11px -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif';
+        ctx.fillStyle = '#eceff4';
+        ctx.fillText(body.name, s.x, yName);
+
+        ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
+        ctx.fillStyle = 'rgba(152, 162, 179, 0.85)';
+        ctx.fillText(massStr, s.x, yName + 13);
       }
 
       ctx.restore();
     }
   }
 
-  // 생성 중인 천체 드래그 질량 팽창 프리뷰 렌더링
-  drawSpawnPreview(startScreen, currentScreen, mass, previewColor = '#38bdf8') {
+  // 오브젝트 추가 시 초기 속도 벡터 드래그 프리뷰
+  drawSpawnPreview(startScreen, currentScreen, mass, velocityVec, color = '#4c8bf5') {
     const ctx = this.ctx;
-
     const dx = currentScreen.x - startScreen.x;
     const dy = currentScreen.y - startScreen.y;
-    const dragDist = Math.max(8, Math.hypot(dx, dy));
-
-    // 질량에 따른 시각적 반경
-    const displayRadius = Math.max(8, Math.min(260, dragDist));
+    const dragDist = Math.hypot(dx, dy);
 
     ctx.save();
 
-    // 질량 크기에 따른 동적 색상 및 등급 분류 (1kg, 100kg, 1톤, 10톤, 소행성, 달, 지구, 목성, 태양)
-    let dynamicColor = previewColor;
-    let rankName = '1kg급 (인간 소지품)';
+    const r = 8;
+    ctx.fillStyle = this.hexToRgba(color, 0.25);
+    ctx.beginPath();
+    ctx.arc(startScreen.x, startScreen.y, r + 6, 0, Math.PI * 2);
+    ctx.fill();
 
-    if (mass >= 1.989e30) {
-      dynamicColor = '#f59e0b'; // 황금빛 항성
-      rankName = '태양급 항성 (Sun)';
-    } else if (mass >= 1e27) {
-      dynamicColor = '#fb923c'; // 거대 가스행성
-      rankName = '목성급 거대행성 (Giant)';
-    } else if (mass >= 1e24) {
-      dynamicColor = '#38bdf8'; // 지구형 행성
-      rankName = '지구급 행성 (Earth)';
-    } else if (mass >= 1e22) {
-      dynamicColor = '#e2e8f0'; // 달/위성
-      rankName = '달/위성급 (Moon)';
-    } else if (mass >= 1e11) {
-      dynamicColor = '#c084fc'; // 소행성
-      rankName = '소행성급 (Asteroid)';
-    } else if (mass >= 5000) {
-      dynamicColor = '#10b981'; // 10톤
-      rankName = '10톤급 (대형트럭/버스)';
-    } else if (mass >= 500) {
-      dynamicColor = '#34d399'; // 1톤
-      rankName = '1톤급 (승용차)';
-    } else if (mass >= 50) {
-      dynamicColor = '#67e8f9'; // 100kg
-      rankName = '100kg급 (성인/오토바이)';
-    } else {
-      dynamicColor = '#38bdf8'; // 1kg
-      rankName = '1kg급 (소형 물체)';
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(startScreen.x, startScreen.y, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#eceff4';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    const speed = velocityVec.magnitude();
+    if (dragDist >= 6 && speed > 0) {
+      this.drawArrow(startScreen.x, startScreen.y, currentScreen.x, currentScreen.y, '#38b89a', 2);
     }
 
-    // 1. 외부 중력 오라(Glow) 팽창 효과
-    const glowGrad = ctx.createRadialGradient(
-      startScreen.x, startScreen.y, displayRadius * 0.2,
-      startScreen.x, startScreen.y, displayRadius * 2.2
-    );
-    glowGrad.addColorStop(0, this.hexToRgba(dynamicColor, 0.45));
-    glowGrad.addColorStop(0.6, this.hexToRgba(dynamicColor, 0.12));
-    glowGrad.addColorStop(1, 'rgba(0,0,0,0)');
+    const angleDeg = speed > 0 ? Math.round((Math.atan2(-velocityVec.y, velocityVec.x) * 180) / Math.PI) : 0;
+    const labelX = (dragDist >= 6 ? currentScreen.x : startScreen.x) + 14;
+    const labelY = (dragDist >= 6 ? currentScreen.y : startScreen.y) - 6;
 
-    ctx.fillStyle = glowGrad;
+    const line1 = `질량 ${this.formatMass(mass)}`;
+    const line2 = speed > 0
+      ? `초기 속도 ${this.formatVelocity(speed)} (${angleDeg}°)`
+      : '초기 속도 0 m/s (드래그: 속도 지정)';
+
+    ctx.font = '500 11px "JetBrains Mono", ui-monospace, monospace';
+    const boxW = Math.max(ctx.measureText(line1).width, ctx.measureText(line2).width) + 16;
+    const boxH = 38;
+    const vpW = this.camera.getViewportWidth();
+    const clampedX = Math.min(labelX, vpW - boxW - 10);
+    const clampedY = Math.max(12, labelY - 14);
+
+    ctx.fillStyle = 'rgba(18, 21, 29, 0.92)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.arc(startScreen.x, startScreen.y, displayRadius * 2.2, 0, Math.PI * 2);
+    ctx.roundRect(clampedX, clampedY, boxW, boxH, 6);
     ctx.fill();
-
-    // 2. 본체 구체 프리뷰
-    const bodyGrad = ctx.createRadialGradient(
-      startScreen.x - displayRadius * 0.3, startScreen.y - displayRadius * 0.3, displayRadius * 0.1,
-      startScreen.x, startScreen.y, displayRadius
-    );
-    bodyGrad.addColorStop(0, '#ffffff');
-    bodyGrad.addColorStop(0.35, dynamicColor);
-    bodyGrad.addColorStop(1, this.hexToRgba(dynamicColor, 0.8));
-
-    ctx.fillStyle = bodyGrad;
-    ctx.beginPath();
-    ctx.arc(startScreen.x, startScreen.y, displayRadius, 0, Math.PI * 2);
-    ctx.fill();
-
-    // 3. 반경 가이드 원선 (점선)
-    ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(startScreen.x, startScreen.y, displayRadius, 0, Math.PI * 2);
     ctx.stroke();
 
-    // 4. 중심에서 커서까지의 반경 조절 선
-    ctx.setLineDash([2, 4]);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
-    ctx.beginPath();
-    ctx.moveTo(startScreen.x, startScreen.y);
-    ctx.lineTo(currentScreen.x, currentScreen.y);
-    ctx.stroke();
-
-    // 5. 실시간 질량 및 등급 텍스트 표시
-    ctx.setLineDash([]);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 13px -apple-system, sans-serif';
+    ctx.fillStyle = '#eceff4';
     ctx.textAlign = 'left';
-    ctx.shadowColor = 'rgba(0,0,0,0.85)';
-    ctx.shadowBlur = 6;
-
-    const textX = currentScreen.x + 14;
-    const textY = currentScreen.y + 4;
-
-    ctx.fillText(`질량: ${this.formatMass(mass)}`, textX, textY);
-    ctx.font = '11px -apple-system, sans-serif';
-    ctx.fillStyle = dynamicColor;
-    ctx.fillText(`[${rankName}]  마우스를 놓으면 생성`, textX, textY + 18);
+    ctx.fillText(line1, clampedX + 8, clampedY + 15);
+    ctx.fillStyle = '#38b89a';
+    ctx.fillText(line2, clampedX + 8, clampedY + 30);
 
     ctx.restore();
   }
 
-  // 화면 좌하단 스케일바
-  drawScaleBar() {
-    const ctx = this.ctx;
-    const isMobile = this.camera.getViewportWidth() <= 768;
-    const targetPx = isMobile ? 80 : 150;
-    const targetMeters = targetPx * this.camera.metersPerPixel;
+  // 가장 근사한 행성간 거리 기준 배수 산출 (예: 200,000km -> 지구-달 거리 × 0.52)
+  getClosestPlanetaryDistance(meters) {
+    if (!Number.isFinite(meters) || meters < 1e6) return null;
 
-    // 보기 쉬운 단위로 라운딩
+    let best = PLANETARY_DISTANCES[0];
+    let bestLogDiff = Infinity;
+
+    for (const ref of PLANETARY_DISTANCES) {
+      const diff = Math.abs(Math.log10(meters / ref.meters));
+      if (diff < bestLogDiff) {
+        bestLogDiff = diff;
+        best = ref;
+      }
+    }
+
+    const ratio = meters / best.meters;
+    let ratioText;
+    if (ratio >= 100) ratioText = Math.round(ratio).toLocaleString('ko-KR');
+    else if (ratio >= 10) ratioText = ratio.toFixed(1);
+    else if (ratio >= 1) ratioText = ratio.toFixed(1);
+    else if (ratio >= 0.1) ratioText = ratio.toFixed(2);
+    else ratioText = ratio.toFixed(3);
+
+    return `${best.name} × ${ratioText}`;
+  }
+
+  // 좌하단 축척(Scale Bar) — 가장 근사한 행성간 거리 배수 + 실제 거리 표기
+  drawScaleBar(controlDeckEl = null) {
+    const ctx = this.ctx;
+    const vpW = this.camera.getViewportWidth();
+    const vpH = this.camera.getViewportHeight();
+    const isMobile = vpW <= 768;
+
+    const targetPx = isMobile ? 76 : 120;
+    const targetMeters = targetPx * this.camera.metersPerPixel;
+    if (!Number.isFinite(targetMeters) || targetMeters <= 0) return;
+
     const exponent = Math.floor(Math.log10(targetMeters));
     const base = Math.pow(10, exponent);
     let niceMeters = base;
@@ -449,45 +563,69 @@ export class CanvasRenderer {
     else if (targetMeters / base >= 2) niceMeters = base * 2;
 
     const actualPx = niceMeters / this.camera.metersPerPixel;
-    const x = isMobile ? 14 : 30;
-    const y = this.camera.getViewportHeight() - (isMobile ? 125 : 30);
+    const x = isMobile ? 12 : 16;
+
+    let y = vpH - 18;
+    if (controlDeckEl && this.canvas) {
+      const stageRect = this.canvas.getBoundingClientRect();
+      const deckRect = controlDeckEl.getBoundingClientRect();
+      const deckLeftRel = deckRect.left - stageRect.left;
+      const deckTopRel = deckRect.top - stageRect.top;
+      const barRight = x + Math.max(actualPx, 150) + 12;
+
+      if (barRight > deckLeftRel && deckTopRel < vpH - 8) {
+        y = Math.max(82, deckTopRel - 12);
+      }
+    }
+
+    const planetaryRef = this.getClosestPlanetaryDistance(niceMeters);
+    const metricText = this.formatDistance(niceMeters);
 
     ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(236, 239, 244, 0.55)';
+    ctx.lineWidth = 1.5;
 
-    // |-----| 형태
     ctx.beginPath();
-    ctx.moveTo(x, y - 5);
+    ctx.moveTo(x, y - 4);
     ctx.lineTo(x, y);
     ctx.lineTo(x + actualPx, y);
-    ctx.lineTo(x + actualPx, y - 5);
+    ctx.lineTo(x + actualPx, y - 4);
     ctx.stroke();
 
-    ctx.font = '11px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(this.formatDistance(niceMeters), x + actualPx / 2, y - 8);
+    ctx.textAlign = 'left';
+    if (planetaryRef) {
+      ctx.font = '500 10.5px -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif';
+      ctx.fillStyle = '#eceff4';
+      ctx.fillText(planetaryRef, x, y - 19);
+
+      ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
+      ctx.fillStyle = 'rgba(152, 162, 179, 0.8)';
+      ctx.fillText(metricText, x, y - 7);
+    } else {
+      ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
+      ctx.fillStyle = 'rgba(152, 162, 179, 0.9)';
+      ctx.fillText(metricText, x, y - 7);
+    }
     ctx.restore();
   }
 
-  // 헬퍼: 화살표 그리기
-  drawArrow(fromX, fromY, toX, toY, color = '#ffffff', lineWidth = 2) {
+  // 화살표 유틸리티
+  drawArrow(fromX, fromY, toX, toY, color = '#eceff4', lineWidth = 1.8) {
     const ctx = this.ctx;
-    const headLen = 9;
+    const headLen = 8;
     const angle = Math.atan2(toY - fromY, toX - fromX);
 
     ctx.save();
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
     ctx.lineWidth = lineWidth;
+    ctx.lineCap = 'round';
 
     ctx.beginPath();
     ctx.moveTo(fromX, fromY);
     ctx.lineTo(toX, toY);
     ctx.stroke();
 
-    // 화살표 머리
     ctx.beginPath();
     ctx.moveTo(toX, toY);
     ctx.lineTo(toX - headLen * Math.cos(angle - Math.PI / 6), toY - headLen * Math.sin(angle - Math.PI / 6));
@@ -508,31 +646,103 @@ export class CanvasRenderer {
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
+  formatKoreanLargeNumber(n) {
+    if (!Number.isFinite(n)) return '-';
+    const abs = Math.abs(n);
+    const sign = n < 0 ? '-' : '';
+    if (abs >= 1e16) return `${sign}${(abs / 1e16).toFixed(1)}경`;
+    if (abs >= 1e12) return `${sign}${(abs / 1e12).toFixed(1)}조`;
+    if (abs >= 1e8) return `${sign}${(abs / 1e8).toFixed(1)}억`;
+    if (abs >= 1e4) return `${sign}${(abs / 1e4).toFixed(1)}만`;
+    if (abs >= 100) return `${sign}${Math.round(abs).toLocaleString('ko-KR')}`;
+    if (abs >= 1) return `${sign}${abs.toFixed(1)}`;
+    return `${sign}${abs.toFixed(2)}`;
+  }
+
   formatDistance(meters) {
     if (meters >= 1.496e11) return `${(meters / 1.496e11).toFixed(2)} AU`;
-    if (meters >= 1e6) return `${(meters / 1e3).toLocaleString()} km`;
+    if (meters >= 1e6) return `${Math.round(meters / 1e3).toLocaleString('ko-KR')} km`;
     if (meters >= 1e3) return `${(meters / 1e3).toFixed(1)} km`;
-    return `${meters.toFixed(0)} m`;
+    if (meters >= 1) return `${meters.toFixed(1)} m`;
+    return `${(meters * 100).toFixed(1)} cm`;
   }
 
   formatVelocity(mPerSec) {
     if (mPerSec >= 1000) return `${(mPerSec / 1000).toFixed(2)} km/s`;
-    return `${mPerSec.toFixed(1)} m/s`;
+    if (mPerSec >= 10) return `${mPerSec.toFixed(1)} m/s`;
+    return `${mPerSec.toFixed(2)} m/s`;
   }
 
+  // 지수 표기(e+24 등) 없이 지구/달/태양 배수 및 직관적 한국어 단위로 표시
   formatMass(kg) {
-    if (kg >= 1.989e30) return `${(kg / 1.989e30).toFixed(2)} M☉ (태양)`;
-    if (kg >= 1.898e27) return `${(kg / 1.898e27).toFixed(2)} M♃ (목성)`;
-    if (kg >= 5.972e24) return `${(kg / 5.972e24).toFixed(2)} M⊕ (지구)`;
-    if (kg >= 7.342e22) return `${(kg / 7.342e22).toFixed(2)} M☽ (달)`;
-    if (kg >= 1e12) return `${(kg / 1e12).toFixed(1)}조 톤 (소행성급)`;
-    if (kg >= 1e9) return `${(kg / 1e9).toFixed(1)}백만 톤 (소행성급)`;
-    if (kg >= 1e6) return `${(kg / 1e3).toLocaleString()} 톤 (천 톤급)`;
-    if (kg >= 10000) return `${(kg / 1e3).toFixed(1)} 톤 (10톤급)`;
-    if (kg >= 1000) return `${(kg / 1e3).toFixed(2)} 톤 (1톤급)`;
-    if (kg >= 100) return `${kg.toFixed(0)} kg (100kg급)`;
-    if (kg >= 1) return `${kg.toFixed(1)} kg`;
-    return `${kg.toFixed(2)} kg`;
+    if (!Number.isFinite(kg) || kg <= 0) return '0 kg';
+
+    const sunMass = 1.989e30;
+    const earthMass = 5.972e24;
+    const moonMass = 7.342e22;
+
+    if (kg >= sunMass * 0.5) {
+      const mul = kg / sunMass;
+      return `태양 × ${mul >= 100 ? Math.round(mul).toLocaleString('ko-KR') : mul.toFixed(1)}배`;
+    }
+    if (kg >= earthMass * 0.5) {
+      const mul = kg / earthMass;
+      return `지구 × ${mul >= 1000 ? this.formatKoreanLargeNumber(mul) : mul.toFixed(1)}배`;
+    }
+    if (kg >= moonMass * 0.01) {
+      const mul = kg / moonMass;
+      return `달 × ${mul >= 1 ? mul.toFixed(1) : mul.toFixed(2)}배`;
+    }
+    if (kg >= 1e15) {
+      return `${(kg / 1e15).toFixed(1)}조 톤`;
+    }
+    if (kg >= 1e11) {
+      return `${Math.round(kg / 1e11).toLocaleString('ko-KR')}억 톤`;
+    }
+    if (kg >= 1e7) {
+      return `${Math.round(kg / 1e7).toLocaleString('ko-KR')}만 톤`;
+    }
+    if (kg >= 1000) {
+      return `${(kg / 1000).toLocaleString('ko-KR', { maximumFractionDigits: 1 })} 톤`;
+    }
+    if (kg >= 1) {
+      return `${Number(kg.toFixed(1))} kg`;
+    }
+    return `${(kg * 1000).toFixed(0)} g`;
+  }
+
+  // 중력가속도(a = F/m)를 지구 표면 중력(1g = 9.81 m/s²)의 몇 배로 표시
+  formatEarthGravityMultiple(accelMetersPerSecSq) {
+    if (!Number.isFinite(accelMetersPerSecSq) || accelMetersPerSecSq <= 0) {
+      return '지구 중력 × 0배';
+    }
+    const gMul = accelMetersPerSecSq / G_EARTH_SURFACE;
+    if (gMul >= 1e4) return `지구 중력 × ${this.formatKoreanLargeNumber(gMul)}배`;
+    if (gMul >= 100) return `지구 중력 × ${Math.round(gMul).toLocaleString('ko-KR')}배`;
+    if (gMul >= 1) return `지구 중력 × ${gMul.toFixed(2)}배`;
+    if (gMul >= 0.001) return `지구 중력 × ${gMul.toFixed(4)}배`;
+    if (gMul >= 1e-6) return `지구 중력 × ${gMul.toFixed(6)}배`;
+    return `지구 중력 × 1/${this.formatKoreanLargeNumber(1 / gMul)}배`;
+  }
+
+  // 총 상호 만유인력(N)을 직관적인 기준 인력 배수로 보조 표기 (지수 표현 제거)
+  formatMutualForceReference(newtons) {
+    if (!Number.isFinite(newtons) || newtons <= 0) return '상호 인력 없음';
+    if (newtons >= 1e21) {
+      const mul = newtons / FORCE_SUN_EARTH;
+      return `태양-지구 인력 × ${mul >= 100 ? this.formatKoreanLargeNumber(mul) : mul.toFixed(2)}배`;
+    }
+    if (newtons >= 1e17) {
+      const mul = newtons / FORCE_EARTH_MOON;
+      return `지구-달 인력 × ${mul >= 100 ? this.formatKoreanLargeNumber(mul) : mul.toFixed(2)}배`;
+    }
+    const earthKgMul = newtons / FORCE_EARTH_1KG;
+    if (earthKgMul >= 1e4) {
+      return `지구 1kg 중력 × ${this.formatKoreanLargeNumber(earthKgMul)}배`;
+    }
+    if (earthKgMul >= 0.01) {
+      return `지구 1kg 중력 × ${earthKgMul >= 10 ? earthKgMul.toFixed(1) : earthKgMul.toFixed(2)}배`;
+    }
+    return `지구 1kg 중력 × 1/${this.formatKoreanLargeNumber(1 / earthKgMul)}배`;
   }
 }
-

@@ -37,11 +37,39 @@ export class CelestialBody {
 
   calculateRadiusFromDensity() {
     if (this.mass <= 0) {
-      this.radius = 1e5;
+      this.radius = 0.05;
       return;
     }
     const volume = this.mass / this.density;
     this.radius = Math.cbrt((3 * volume) / (4 * Math.PI));
+  }
+
+  toSnapshot() {
+    return {
+      id: this.id,
+      name: this.name,
+      position: { x: this.position.x, y: this.position.y },
+      velocity: { x: this.velocity.x, y: this.velocity.y },
+      mass: this.mass,
+      radius: this.radius,
+      density: this.density,
+      color: this.color,
+      fixed: this.fixed
+    };
+  }
+
+  static fromSnapshot(snap) {
+    return new CelestialBody({
+      id: snap.id,
+      name: snap.name,
+      position: new Vector2(snap.position.x, snap.position.y),
+      velocity: new Vector2(snap.velocity.x, snap.velocity.y),
+      mass: snap.mass,
+      radius: snap.radius,
+      density: snap.density,
+      color: snap.color,
+      fixed: snap.fixed
+    });
   }
 
   updateRadius() {
