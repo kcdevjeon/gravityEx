@@ -27,6 +27,7 @@
     <!-- Main Interactive Canvas Stage -->
     <main id="stage">
       <div id="canvas-container">
+        <canvas id="spacetimeCanvas" aria-hidden="true"></canvas>
         <canvas id="simCanvas"></canvas>
       </div>
 
@@ -81,6 +82,14 @@
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
             <circle cx="10" cy="10" r="5"/>
             <path d="M10 3v14M3 10h14"/>
+          </svg>
+        </button>
+        <button type="button" id="toggleSpacetime" class="tool-btn active" data-tooltip="시공간 왜곡 격자 표시" aria-label="시공간 왜곡 표시" aria-pressed="true">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <path d="M3 6.5c4.5 0 4.5 2.5 7 2.5s2.5-2.5 7-2.5"/>
+            <path d="M3 13.5c4.5 0 4.5-2.5 7-2.5s2.5 2.5 7 2.5"/>
+            <path d="M6.5 3c0 4.5 2.5 4.5 2.5 7s-2.5 2.5-2.5 7"/>
+            <path d="M13.5 3c0 4.5-2.5 4.5-2.5 7s2.5 2.5 2.5 7"/>
           </svg>
         </button>
       </nav>
@@ -305,6 +314,11 @@
           <div class="metric-card">
             <div id="labelV2" class="metric-title">B 속력</div>
             <div id="valV2" class="metric-value accent-vel">-</div>
+          </div>
+          <div class="metric-card full-width">
+            <div class="metric-title">시공간 곡률 · 중력 시간지연 (Φ/c²)</div>
+            <div id="valTimeDilation" class="metric-value accent-spacetime">-</div>
+            <div id="valTimeDilationSub" class="metric-sub"></div>
           </div>
           <div class="metric-card full-width">
             <div class="metric-title">총 역학적 에너지 (K + U)</div>

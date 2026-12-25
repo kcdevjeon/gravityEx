@@ -3,13 +3,16 @@ import { CelestialBody } from './physics/CelestialBody.js';
 import { GravityEngine } from './physics/GravityEngine.js';
 import { Camera } from './render/Camera.js';
 import { CanvasRenderer } from './render/CanvasRenderer.js';
+import { SpacetimeRenderer } from './render/SpacetimeRenderer.js';
 
 // --- 앱 초기화 ---
 const stageEl = document.getElementById('stage');
+const spacetimeCanvas = document.getElementById('spacetimeCanvas');
 const canvas = document.getElementById('simCanvas');
 const engine = new GravityEngine();
 const camera = new Camera(canvas);
 const renderer = new CanvasRenderer(canvas, camera);
+const spacetimeRenderer = new SpacetimeRenderer(spacetimeCanvas, camera);
 
 // UI 요소 셀렉터
 const universeClockEl = document.getElementById('universeClock');
@@ -36,6 +39,8 @@ const valV1 = document.getElementById('valV1');
 const valV2 = document.getElementById('valV2');
 const labelV1 = document.getElementById('labelV1');
 const labelV2 = document.getElementById('labelV2');
+const valTimeDilation = document.getElementById('valTimeDilation');
+const valTimeDilationSub = document.getElementById('valTimeDilationSub');
 const valEnergy = document.getElementById('valEnergy');
 const selectBodyA = document.getElementById('selectBodyA');
 const selectBodyB = document.getElementById('selectBodyB');
@@ -50,6 +55,7 @@ const toggleTrails = document.getElementById('toggleTrails');
 const toggleGravity = document.getElementById('toggleGravity');
 const toggleVelocity = document.getElementById('toggleVelocity');
 const toggleCOM = document.getElementById('toggleCOM');
+const toggleSpacetime = document.getElementById('toggleSpacetime');
 
 // 추가 설정 (질량)
 const spawnMassInput = document.getElementById('spawnMassInput');
@@ -195,6 +201,7 @@ function resizeCanvas() {
   canvas.style.width = `${width}px`;
   canvas.style.height = `${height}px`;
   renderer.dpr = dpr;
+  spacetimeRenderer.resize(width, height, dpr);
 }
 
 if (typeof ResizeObserver !== 'undefined') {
@@ -432,6 +439,7 @@ bindToggle(toggleTrails, 'showTrails');
 bindToggle(toggleGravity, 'showGravityVectors');
 bindToggle(toggleVelocity, 'showVelocityVectors');
 bindToggle(toggleCOM, 'showCenterOfMass');
+bindToggle(toggleSpacetime, 'showSpacetimeGrid');
 
 // --- 추가할 오브젝트의 기본 질량 설정 (값 × 단위) ---
 function setSpawnMass(mass, syncUnit = true) {
@@ -1359,6 +1367,15 @@ function updateMetrics() {
 
     valV1.textContent = renderer.formatVelocity(metrics.body1.velocity.magnitude());
     valV2.textContent = renderer.formatVelocity(metrics.body2.velocity.magnitude());
+
+    // 일반상대론 중력 퍼텐셜에 의한 시간지연 ψ = G·M_other / (c²·r)
+    const sourceBody = targetBody.id === metrics.body1.id ? metrics.body2 : metrics.body1;
+    const cSq = 299792458 * 299792458;
+    const psiAtTarget = metrics.distance > 0 ? (engine.G * sourceBody.mass) / (cSq * metrics.distance) : 0;
+    const escVel = metrics.distance > 0 ? Math.sqrt((2 * engine.G * sourceBody.mass) / metrics.distance) : 0;
+    valTimeDilation.textContent = renderer.formatTimeDilation(psiAtTarget);
+    valTimeDilationSub.textContent = `${targetBody.name} 위치 · 탈출속도 ${renderer.formatVelocity(escVel)}`;
+
     valEnergy.textContent = `${engine.getTotalEnergy().total.toExponential(3)} J`;
   } else if (engine.bodies.length === 1) {
     const only = engine.bodies[0];
@@ -1370,6 +1387,11 @@ function updateMetrics() {
     valForceSub.textContent = '';
     valV1.textContent = renderer.formatVelocity(only.velocity.magnitude());
     valV2.textContent = '-';
+    const cSq = 299792458 * 299792458;
+    const psiSurface = only.radius > 0 ? (engine.G * only.mass) / (cSq * only.radius) : 0;
+    const escSurface = only.radius > 0 ? Math.sqrt((2 * engine.G * only.mass) / only.radius) : 0;
+    valTimeDilation.textContent = renderer.formatTimeDilation(psiSurface);
+    valTimeDilationSub.textContent = `${only.name} 표면 · 탈출속도 ${renderer.formatVelocity(escSurface)}`;
     valEnergy.textContent = `${engine.getTotalEnergy().total.toExponential(3)} J`;
   } else {
     labelV1.textContent = 'A 속력';
@@ -1380,6 +1402,8 @@ function updateMetrics() {
     valForceSub.textContent = '';
     valV1.textContent = '-';
     valV2.textContent = '-';
+    valTimeDilation.textContent = '-';
+    valTimeDilationSub.textContent = '';
     valEnergy.textContent = '-';
   }
 
@@ -1405,8 +1429,12 @@ function animate(currentTime) {
   engine.update(realDeltaTime);
   camera.updateTracking(engine);
 
-  renderer.clear();
-  renderer.drawGrid();
+  const renderedWebGL = spacetimeRenderer.render(engine.bodies, engine.G, renderer.showSpacetimeGrid);
+
+  renderer.clear(renderedWebGL);
+  if (!renderedWebGL) {
+    renderer.drawGrid(engine.bodies);
+  }
   renderer.drawTrails(engine.bodies, engine);
   renderer.drawGravityInteractions(engine.bodies);
   renderer.drawVelocityVectors(engine.bodies);

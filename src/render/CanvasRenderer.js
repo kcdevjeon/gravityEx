@@ -31,27 +31,34 @@ export class CanvasRenderer {
     this.showLabels = true;
     this.showCenterOfMass = true;
     this.showGrid = true;
+    this.showSpacetimeGrid = true;
   }
 
-  clear() {
+  clear(transparent = false) {
     const ctx = this.ctx;
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
 
     const width = this.camera.getViewportWidth();
     const height = this.camera.getViewportHeight();
 
-    ctx.fillStyle = '#0b0d12';
-    ctx.fillRect(0, 0, width, height);
+    if (transparent) {
+      ctx.clearRect(0, 0, width, height);
+    } else {
+      ctx.fillStyle = '#0b0d12';
+      ctx.fillRect(0, 0, width, height);
+    }
   }
 
-  // 미세 좌표 그리드
-  drawGrid() {
+  // 배경 좌표 격자 (중력에 의한 시공간 왜곡 시각화 지원)
+  drawGrid(bodies = []) {
     if (!this.showGrid) return;
     const ctx = this.ctx;
     const width = this.camera.getViewportWidth();
     const height = this.camera.getViewportHeight();
 
-    const targetMeters = this.camera.metersPerPixel * 110;
+    const useCurvature = this.showSpacetimeGrid && bodies && bodies.length > 0;
+    const targetPx = useCurvature ? 56 : 110;
+    const targetMeters = this.camera.metersPerPixel * targetPx;
     const exponent = Math.floor(Math.log10(targetMeters));
     const base = Math.pow(10, exponent);
 
@@ -67,36 +74,161 @@ export class CanvasRenderer {
 
     const origin = this.camera.worldToScreen(0, 0);
 
+    // 시공간 왜곡 OFF이거나 천체가 없으면 평탄한 민코프스키 격자 렌더링
+    if (!useCurvature) {
+      ctx.save();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.032)';
+
+      const startX = ((origin.x % gridStepPx) + gridStepPx) % gridStepPx;
+      for (let x = startX; x < width; x += gridStepPx) {
+        const px = Math.round(x) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(px, 0);
+        ctx.lineTo(px, height);
+        ctx.stroke();
+      }
+
+      const startY = ((origin.y % gridStepPx) + gridStepPx) % gridStepPx;
+      for (let y = startY; y < height; y += gridStepPx) {
+        const py = Math.round(y) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(0, py);
+        ctx.lineTo(width, py);
+        ctx.stroke();
+      }
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.075)';
+      ctx.beginPath();
+      ctx.moveTo(Math.round(origin.x) + 0.5, 0);
+      ctx.lineTo(Math.round(origin.x) + 0.5, height);
+      ctx.moveTo(0, Math.round(origin.y) + 0.5);
+      ctx.lineTo(width, Math.round(origin.y) + 0.5);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    // --- 중력 퍼텐셜 우물 기반 시공간 왜곡 격자 ---
+    let maxMass = 0;
+    for (const b of bodies) {
+      if (b.mass > maxMass) maxMass = b.mass;
+    }
+    if (maxMass <= 0) return;
+
+    // 화면 근처 천체들의 중력 우물 파라미터 사전 계산
+    const wells = [];
+    const margin = 320;
+    for (const b of bodies) {
+      if (b.mass <= 0) continue;
+      const sp = this.camera.worldToScreen(b.position.x, b.position.y);
+      if (sp.x < -margin || sp.x > width + margin || sp.y < -margin || sp.y > height + margin) {
+        continue;
+      }
+      const relMass = Math.max(1e-9, b.mass / maxMass);
+      const massFactor = Math.pow(relMass, 0.28);
+      const wellRadius = Math.max(46, Math.min(250, 56 + massFactor * 170));
+      const strength = 0.54 * massFactor; // < 1 이므로 격자선이 절대 뒤집히거나 꼬이지 않음
+      wells.push({ x: sp.x, y: sp.y, r: wellRadius, strength, massFactor });
+    }
+
     ctx.save();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.032)';
 
-    const startX = ((origin.x % gridStepPx) + gridStepPx) % gridStepPx;
-    for (let x = startX; x < width; x += gridStepPx) {
-      const px = Math.round(x) + 0.5;
+    // 1. 미세한 중력 퍼텐셜 우물 음영 (배경 깊이감)
+    for (const w of wells) {
+      if (w.massFactor < 0.06) continue;
+      const wellGrad = ctx.createRadialGradient(w.x, w.y, 0, w.x, w.y, w.r * 1.15);
+      wellGrad.addColorStop(0, `rgba(76, 139, 245, ${(0.09 * w.massFactor).toFixed(3)})`);
+      wellGrad.addColorStop(0.55, `rgba(76, 139, 245, ${(0.03 * w.massFactor).toFixed(3)})`);
+      wellGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = wellGrad;
       ctx.beginPath();
-      ctx.moveTo(px, 0);
-      ctx.lineTo(px, height);
-      ctx.stroke();
+      ctx.arc(w.x, w.y, w.r * 1.15, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    const startY = ((origin.y % gridStepPx) + gridStepPx) % gridStepPx;
-    for (let y = startY; y < height; y += gridStepPx) {
-      const py = Math.round(y) + 0.5;
-      ctx.beginPath();
-      ctx.moveTo(0, py);
-      ctx.lineTo(width, py);
-      ctx.stroke();
+    // 2. 격자 정점 왜곡 계산 함수 (단조 증가 함수로 부드러운 아인슈타인 렌즈 곡률 구현)
+    const warpPoint = (px, py) => {
+      let dxTotal = 0;
+      let dyTotal = 0;
+      let strain = 0;
+
+      for (let i = 0; i < wells.length; i++) {
+        const w = wells[i];
+        const vx = w.x - px;
+        const vy = w.y - py;
+        const distSq = vx * vx + vy * vy;
+        const maxRange = w.r * 3.2;
+        if (distSq > maxRange * maxRange || distSq < 1e-4) continue;
+
+        const dist = Math.sqrt(distSq);
+        const u = dist / w.r;
+        const pull = w.strength / (1 + Math.pow(u, 1.65));
+
+        dxTotal += vx * pull;
+        dyTotal += vy * pull;
+        strain += pull;
+      }
+
+      // 다중 천체 중첩 시 과도한 당김 완화
+      if (strain > 0.72) {
+        const damp = (0.72 / strain);
+        dxTotal *= damp;
+        dyTotal *= damp;
+      }
+
+      return { x: px + dxTotal, y: py + dyTotal, strain: Math.min(1, strain) };
+    };
+
+    const segStep = 22;
+    const padSpan = gridStepPx * 2;
+
+    const drawWarpedPolyline = (points, isAxis = false) => {
+      const len = points.length;
+      if (len < 2) return;
+
+      for (let i = 1; i < len; i++) {
+        const p0 = points[i - 1];
+        const p1 = points[i];
+        const s = (p0.strain + p1.strain) * 0.5;
+
+        if (s > 0.025) {
+          const alpha = Math.min(0.42, (isAxis ? 0.09 : 0.045) + s * 0.42);
+          ctx.strokeStyle = `rgba(116, 162, 248, ${alpha.toFixed(3)})`;
+          ctx.lineWidth = 1 + s * 0.55;
+        } else {
+          ctx.strokeStyle = isAxis ? 'rgba(255, 255, 255, 0.075)' : 'rgba(255, 255, 255, 0.038)';
+          ctx.lineWidth = 1;
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.stroke();
+      }
+    };
+
+    // 세로 시공간 격자선
+    const startX = ((origin.x % gridStepPx) + gridStepPx) % gridStepPx - padSpan;
+    for (let x = startX; x <= width + padSpan; x += gridStepPx) {
+      const isAxis = Math.abs(x - origin.x) < 1.5;
+      const pts = [];
+      for (let y = -padSpan; y <= height + padSpan; y += segStep) {
+        pts.push(warpPoint(x, y));
+      }
+      drawWarpedPolyline(pts, isAxis);
     }
 
-    // 원점 십자선
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.075)';
-    ctx.beginPath();
-    ctx.moveTo(Math.round(origin.x) + 0.5, 0);
-    ctx.lineTo(Math.round(origin.x) + 0.5, height);
-    ctx.moveTo(0, Math.round(origin.y) + 0.5);
-    ctx.lineTo(width, Math.round(origin.y) + 0.5);
-    ctx.stroke();
+    // 가로 시공간 격자선
+    const startY = ((origin.y % gridStepPx) + gridStepPx) % gridStepPx - padSpan;
+    for (let y = startY; y <= height + padSpan; y += gridStepPx) {
+      const isAxis = Math.abs(y - origin.y) < 1.5;
+      const pts = [];
+      for (let x = -padSpan; x <= width + padSpan; x += segStep) {
+        pts.push(warpPoint(x, y));
+      }
+      drawWarpedPolyline(pts, isAxis);
+    }
 
     ctx.restore();
   }
@@ -744,5 +876,18 @@ export class CanvasRenderer {
       return `지구 1kg 중력 × ${earthKgMul >= 10 ? earthKgMul.toFixed(1) : earthKgMul.toFixed(2)}배`;
     }
     return `지구 1kg 중력 × 1/${this.formatKoreanLargeNumber(1 / earthKgMul)}배`;
+  }
+
+  // 일반상대론 중력 시간지연(Δt/t = |Φ|/c²)을 하루/1년 기준 직관적 단위로 포맷
+  formatTimeDilation(psi) {
+    if (!Number.isFinite(psi) || psi <= 0) return '시간지연 없음 (평탄)';
+    const secPerDay = psi * 86400;
+    const secPerYear = psi * 31536000;
+    if (secPerDay >= 1) return `하루 ${secPerDay.toFixed(2)}초 느려짐`;
+    if (secPerDay >= 1e-3) return `하루 ${(secPerDay * 1e3).toFixed(2)} ms 느려짐`;
+    if (secPerDay >= 1e-6) return `하루 ${(secPerDay * 1e6).toFixed(2)} μs 느려짐`;
+    if (secPerYear >= 1e-6) return `1년 ${(secPerYear * 1e6).toFixed(2)} μs 느려짐`;
+    if (secPerYear >= 1e-9) return `1년 ${(secPerYear * 1e9).toFixed(2)} ns 느려짐`;
+    return '거의 0 (사실상 평탄 시공간)';
   }
 }
